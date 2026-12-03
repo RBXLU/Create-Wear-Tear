@@ -68,3 +68,7 @@ Hardened parts wear about **three times slower**, shrug off half of every jolt a
 **Does it work with Flywheel?** Yes. Worn models are used by Flywheel's instanced rendering and by Create's fallback block entity renderer (the one used when Flywheel's backend is off).
 
 **Is it required on both sides?** Yes, install it on the server and on every client.
+
+---
+
+📖 **Full guide with every number, config option and datapack format: [Wiki](https://github.com/RBXLU/Create-Wear-Tear/wiki)**

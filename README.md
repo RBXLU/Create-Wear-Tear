@@ -4,7 +4,7 @@
 
 Аддон для **Create 6** на **Minecraft 1.21.1 / NeoForge**. Механические детали изнашиваются, ломаются от неправильной эксплуатации и требуют замены. Закалочный состав, сваренный в чаше механическим смешивателем, продлевает им жизнь.
 
-English description for Modrinth: [MODRINTH.md](MODRINTH.md).
+English description for Modrinth: [MODRINTH.md](MODRINTH.md). Подробная вики на английском: [Wiki](https://github.com/RBXLU/Create-Wear-Tear/wiki), исходники страниц лежат в [docs/wiki](docs/wiki/Home.md) и публикуются в вики автоматически.
 
 | | |
 |---|---|

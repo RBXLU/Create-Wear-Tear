@@ -15,3 +15,4 @@ Upload in this order. Mark `02_teeth_burst.png` as **Featured**.
 | 09_goggles_slip.png | Wheels slipping | Goggles show what wears a part down faster: here, crushing wheels at 20 and 50 RPM. |
 | 10_item_tooltip.png | Wear stays on the item | Mined parts keep their condition and coating. |
 | 11_shafts.png | Shafts | New, scratched, worn, broken and hardened shafts. |
+| 12_goggles_failing.png | About to fail | A part that is about to fail creaks for a few seconds. Stop the network in time to save it. |
