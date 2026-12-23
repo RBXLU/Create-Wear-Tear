@@ -32,9 +32,9 @@ Wear is updated once per second per part.
 | Wear | Stage | Goggles color | What you see |
 |---|---|---|---|
 | 0–30% | Like new | green | Create's original look |
-| 30–65% | Scratched | yellow | bright scratches, gouges, rubbed corners |
-| 65–100% | Badly worn | gold | grime, the first cracks; gears lose their first teeth |
-| 100% | Broken | red | deep cracks and chips; only stubs left of the teeth |
+| 30–65% | Scratched | yellow | bright scratches, rubbed corners, bearing rings on shafts |
+| 65–100% | Badly worn | gold | old oil, rust on shafts, the first cracks; gears lose their first teeth |
+| 100% | Broken | red | deep cracks and chips; shafts split right around; only stubs left of the teeth |
 
 ![Cogwheels from like new to stripped, and a hardened one](https://raw.githubusercontent.com/RBXLU/Create-Wear-Tear/main/docs/gallery/04_cogwheels.png)
 

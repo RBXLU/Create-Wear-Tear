@@ -11,9 +11,9 @@ Every rotating part slowly wears down while it turns. **Cogwheels go first**: a 
 
 You can see the wear on the part itself:
 
-- **Scratched:** bright scratches, gouges and rubbed corners
-- **Badly worn:** grime, first cracks, and the first gear teeth snap off
-- **Broken:** deep cracks, chips, and only stubs left of the teeth
+- **Scratched:** bright scratches, rubbed corners, and bearing rings on shafts
+- **Badly worn:** old oil, rust on shafts, first cracks, and the first gear teeth snap off
+- **Broken:** deep cracks, chips, shafts split right around, and only stubs left of the teeth
 
 Each part picks one of several wear patterns, so neighbouring gears crack differently, and the plates of a crushing wheel all wear in different places.
 
@@ -51,7 +51,7 @@ Look at any part through goggles to see its **condition, what is wearing it down
 3. Collect the compound with a **bucket**.
 4. **Right-click any placed part** with the bucket to harden it.
 
-Hardened parts wear about **three times slower**, shrug off half of every jolt and carry small golden traces of the coating. For automation, a **Spout** coats brand-new part items with 250 mB each.
+Hardened parts wear about **three times slower**, shrug off half of every jolt and carry dried runs of the compound, with golden seams where they crack. For automation, a **Spout** coats brand-new part items with 250 mB each.
 
 ## 🛠️ For pack makers
 - Server config for every rate, penalty and failure behaviour, including how often sudden failures happen and how long the warning lasts.

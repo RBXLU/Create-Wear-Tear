@@ -1,31 +1,21 @@
 package dev.createwear.client.assets;
 
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.Collection;
 import java.util.List;
 import java.util.Random;
-import java.util.Set;
 
 /**
- * Paints wear onto a part texture the way a pixel artist would, in the style of Create's own art:
- * few deliberate features instead of noise, every colour taken from the texture's palette.
- * <ul>
- * <li>edges: an even, dashed rub along the lit (top/left) edge of each face, bare corners,
- * grime settling along the shaded edge</li>
- * <li>scratches: small groups of parallel strokes; along the grain on wood, around the shaft on
- * axles</li>
- * <li>cracks: hand-drawn crack stamps; wood splits along its grain; a lit lip on the lower edge</li>
- * <li>grime: ordered dithering that thickens towards the middle of a face</li>
- * <li>coating: hardening compound settles in scratches and cracks and beads into drops</li>
- * </ul>
- * Features are planned once per seed; stage N shows everything planned for stages 1..N.
+ * Paints wear onto a part texture face by face, in the manner of Create's own art: few deliberate
+ * marks in solid clusters, every colour mixed from the pixel underneath, no loose dots.
+ * Marks are seeded per stage, so stage N shows everything stages 1..N-1 had and adds to it.
  */
 public final class WearPainter {
 
     public enum Material {
-        WOOD(Colors.rgb(214, 178, 124), Colors.rgb(38, 23, 12)),
-        METAL(Colors.rgb(228, 232, 224), Colors.rgb(38, 41, 39)),
-        STONE(Colors.rgb(232, 231, 226), Colors.rgb(46, 46, 49));
+        WOOD(Colors.rgb(226, 186, 128), Colors.rgb(42, 24, 13)),
+        METAL(Colors.rgb(216, 224, 214), Colors.rgb(36, 40, 41)),
+        STONE(Colors.rgb(230, 230, 222), Colors.rgb(46, 46, 54));
 
         final int light, dark;
 
@@ -35,542 +25,278 @@ public final class WearPainter {
         }
     }
 
-    /** Hand-drawn cracks: '#' deep, '+' fine. Drawn running down; rotated and mirrored when placed. */
-    static final String[][] CRACKS = {
-        { // a short split
-            "#..",
-            "#..",
-            "+#.",
-            ".#.",
-            ".+.",
-        },
-        { // a split that forks
-            ".#....",
-            ".#....",
-            "..#...",
-            "..#...",
-            "..##..",
-            ".+..#.",
-            ".+..#.",
-            ".....+",
-        },
-        { // a long wandering crack
-            "#...",
-            "#...",
-            ".#..",
-            ".#..",
-            ".#+.",
-            "..#.",
-            "..#.",
-            "..+#",
-            "...#",
-            "...+",
-        },
-        { // a crack with two branches
-            "..#....",
-            "..#....",
-            ".#.....",
-            ".#.#...",
-            ".##+...",
-            "..#....",
-            "..#..+.",
-            "...#.#.",
-            "...##..",
-            "....+..",
-        },
-    };
+    /** A face of the model on its texture, in pixels. */
+    public record Face(int x, int y, int w, int h) {
+        boolean has(int px, int py) {
+            return px >= x && py >= y && px < x + w && py < y + h;
+        }
 
-    private static final int GOLD = Colors.rgb(244, 212, 118);
-    private static final int BRASS = Colors.rgb(204, 160, 74);
-    private static final int BRASS_SHADE = Colors.rgb(128, 94, 44);
-
-    private enum Kind { SCRATCH, CRACK, PIT, CHIP }
-
-    private record Feature(int stage, Kind kind, int[] pixels, int[] strength) {}
-
-    private record Island(int id, int minX, int minY, int maxX, int maxY, int area, boolean horizontalGrain) {
-        int width() { return maxX - minX + 1; }
-
-        int height() { return maxY - minY + 1; }
-
-        float cx() { return (minX + maxX) / 2f; }
-
-        float cy() { return (minY + maxY) / 2f; }
+        boolean big() {
+            return Math.min(w, h) >= 7;
+        }
     }
 
-    private final Img src;
+    private static final int RUST = Colors.rgb(122, 72, 38);
+    private static final int STEEL = Colors.rgb(58, 63, 73), STEEL_LIGHT = Colors.rgb(112, 118, 124);
+    private static final int GOLD = Colors.rgb(250, 218, 126), BRASS = Colors.rgb(206, 158, 70), BRASS_DARK = Colors.rgb(138, 96, 44);
+
+    private final Img base, out;
     private final Material material;
-    private final long seed;
-    private final int[] island;
-    private final List<Island> islands = new ArrayList<>();
-    private final int[] palette;
-    private final List<Feature> features = new ArrayList<>();
-    private final boolean axle;
+    private final Collection<Face> faces;
+    private final List<int[]> cracks = new ArrayList<>();
 
-    private WearPainter(Img src, Material material, long seed) {
-        this.src = src;
+    private WearPainter(Img base, Material material, Collection<Face> faces) {
+        this.base = base;
+        this.out = base.copy();
         this.material = material;
-        this.seed = seed;
-        this.island = new int[src.w * src.h];
-        // a narrow metal strip is an axle: it turns around its length
-        this.axle = material == Material.METAL;
-        findIslands();
-        palette = buildPalette();
-        plan();
+        this.faces = faces;
     }
 
-    /** Paints one variant. Stage 0 returns the texture untouched apart from the coating. */
-    public static Img paint(Img src, Material material, int stage, boolean reinforced, long seed) {
-        WearPainter painter = new WearPainter(src, material, seed);
-        Img out = painter.wear(stage);
+    /** Paints one variant. Stage 0 leaves the texture untouched apart from the coating. */
+    public static Img paint(Img src, Material material, Collection<Face> faces, int stage, boolean reinforced, long seed) {
+        Img base = material == Material.STONE && stage > 1 ? polish(src, stage) : src;
+        WearPainter painter = new WearPainter(base, material, faces);
+        int index = 0;
+        for (Face face : faces) {
+            long faceSeed = seed + 7_907L * index++;
+            if (material == Material.WOOD && stage > 1)
+                painter.grease(face, stage);
+            for (int s = 1; s <= stage; s++)
+                painter.rub(face, s, random(faceSeed, s));
+            for (int s = 1; s <= stage; s++)
+                painter.marks(face, s, random(faceSeed, 10 + s));
+            if (reinforced)
+                painter.coat(face, random(faceSeed, 20));
+        }
         if (reinforced)
-            painter.coat(out, stage);
-        return out;
+            painter.fillCracks();
+        return painter.out;
     }
 
-    // ------------------------------------------------------------------ analysis
-
-    private boolean usable(int x, int y) {
-        return src.inside(x, y) && island[y * src.w + x] > 0;
+    /** Close seeds give nearly the same first numbers, so the streams are spread apart. */
+    private static Random random(long seed, int stream) {
+        return new Random(seed + 104_729L * stream);
     }
 
-    private int islandAt(int x, int y) {
-        return src.inside(x, y) ? island[y * src.w + x] : 0;
+    // ------------------------------------------------------------------ brushes
+
+    /** Bores are painted near-black and stay as they are. */
+    private boolean solid(int x, int y) {
+        return base.inside(x, y) && Colors.a(base.get(x, y)) > 127 && Colors.lum(base.get(x, y)) > .1f;
     }
 
-    /** Faces of the model are separate opaque regions in the texture. Near-black pixels are bores. */
-    private void findIslands() {
-        int next = 1;
-        for (int y = 0; y < src.h; y++)
-            for (int x = 0; x < src.w; x++) {
-                int c = src.get(x, y);
-                island[y * src.w + x] = Colors.a(c) > 127 && Colors.lum(c) > 0.1f ? -1 : 0;
-            }
-        for (int y = 0; y < src.h; y++)
-            for (int x = 0; x < src.w; x++) {
-                if (island[y * src.w + x] != -1)
-                    continue;
-                int id = next++;
-                int minX = x, minY = y, maxX = x, maxY = y, area = 0, runH = 0, runV = 0;
-                List<int[]> stack = new ArrayList<>();
-                stack.add(new int[] { x, y });
-                island[y * src.w + x] = id;
-                while (!stack.isEmpty()) {
-                    int[] p = stack.remove(stack.size() - 1);
-                    area++;
-                    minX = Math.min(minX, p[0]);
-                    maxX = Math.max(maxX, p[0]);
-                    minY = Math.min(minY, p[1]);
-                    maxY = Math.max(maxY, p[1]);
-                    // grain: neighbours of similar colour along each direction
-                    int c = src.get(p[0], p[1]);
-                    if (src.inside(p[0] + 1, p[1]) && Colors.distance(c, src.get(p[0] + 1, p[1])) < 300) runH++;
-                    if (src.inside(p[0], p[1] + 1) && Colors.distance(c, src.get(p[0], p[1] + 1)) < 300) runV++;
-                    int[][] around = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
-                    for (int[] d : around) {
-                        int nx = p[0] + d[0], ny = p[1] + d[1];
-                        if (src.inside(nx, ny) && island[ny * src.w + nx] == -1) {
-                            island[ny * src.w + nx] = id;
-                            stack.add(new int[] { nx, ny });
-                        }
-                    }
-                }
-                islands.add(new Island(id, minX, minY, maxX, maxY, area, runH >= runV));
-            }
+    private void tint(int x, int y, int colour, float t) {
+        if (solid(x, y))
+            out.set(x, y, Colors.mix(base.get(x, y), colour, t));
     }
 
-    private Island islandById(int id) {
-        return islands.get(id - 1);
+    /** Lightens (t > 0) or darkens (t < 0) a pixel of the original texture. */
+    private void shade(int x, int y, float t) {
+        tint(x, y, t > 0 ? material.light : material.dark, Math.abs(t));
     }
 
-    private int[] buildPalette() {
-        Set<Integer> base = new HashSet<>();
-        for (int y = 0; y < src.h; y++)
-            for (int x = 0; x < src.w; x++)
-                if (usable(x, y))
-                    base.add(src.get(x, y) | 0xFF000000);
-        Set<Integer> all = new HashSet<>(base);
-        for (int c : base) {
-            all.add(Colors.mix(c, material.light, .25f));
-            all.add(Colors.mix(c, material.light, .5f));
-            all.add(Colors.mix(c, material.dark, .3f));
-            all.add(Colors.mix(c, material.dark, .62f));
-        }
-        return all.stream().mapToInt(Integer::intValue).toArray();
+    /** A pixel belongs to the smallest face around it: gear cases reuse the middle of a larger face. */
+    private boolean owns(Face face, int x, int y) {
+        return face.has(x, y) && solid(x, y)
+            && faces.stream().noneMatch(f -> f.w * f.h < face.w * face.h && f.has(x, y));
     }
 
-    private int snap(int c) {
-        int best = c, bestDistance = Integer.MAX_VALUE;
-        for (int p : palette) {
-            int d = Colors.distance(c, p);
-            if (d < bestDistance) {
-                bestDistance = d;
-                best = p;
-            }
-        }
-        return (Colors.a(c) << 24) | (best & 0xFFFFFF);
+    /** A point counted from an edge of the face: 0 top, 1 left, 2 bottom, 3 right. */
+    private static int[] from(Face f, int edge, int along, int depth) {
+        return switch (edge) {
+            case 0 -> new int[] { f.x + along, f.y + depth };
+            case 1 -> new int[] { f.x + depth, f.y + along };
+            case 2 -> new int[] { f.x + along, f.y + f.h - 1 - depth };
+            default -> new int[] { f.x + f.w - 1 - depth, f.y + along };
+        };
     }
 
-    private int lighter(int c, float t) {
-        return snap(Colors.mix(c, material.light, t));
-    }
+    // ------------------------------------------------------------------ wear
 
-    private int darker(int c, float t) {
-        return snap(Colors.mix(c, material.dark, t));
-    }
-
-    /** Stable per-pixel noise in [0,1). */
-    private float noise(int x, int y, int salt) {
-        long h = seed * 0x9E3779B97F4A7C15L + x * 0xC2B2AE3D27D4EB4FL + y * 0x165667B19E3779F9L + salt * 0x27D4EB2F165667C5L;
-        h ^= h >>> 31;
-        h *= 0x94D049BB133111EBL;
-        h ^= h >>> 29;
-        return (h >>> 40) / (float) (1L << 24);
-    }
-
-    // ------------------------------------------------------------------ planning
-
-    private List<Island> bigIslands(int minSide) {
-        List<Island> out = new ArrayList<>();
-        for (Island i : islands)
-            if (Math.min(i.width(), i.height()) >= minSide && i.area >= minSide * minSide)
-                out.add(i);
-        return out;
-    }
-
-    private void plan() {
-        Random random = new Random(seed);
-        List<Island> roomy = bigIslands(4);
-        List<Island> large = bigIslands(6);
-        if (roomy.isEmpty())
-            roomy = new ArrayList<>(islands);
-        if (large.isEmpty())
-            large = roomy;
-        if (roomy.isEmpty())
+    /** Corners and edges rub bare first: solid runs that grow out of the corners, brightest where the light falls. */
+    private void rub(Face f, int stage, Random random) {
+        if (Math.min(f.w, f.h) < 3)
             return;
-        int total = 0;
-        for (Island i : islands)
-            total += i.area;
-        int scale = Math.max(1, Math.round(total / 220f));
-
-        for (int stage = 1; stage <= 3; stage++) {
-            int groups = src.w <= 16 && stage > 1 && random.nextBoolean() ? 0 : scale;
-            for (int i = 0; i < groups; i++)
-                scratches(random, stage, roomy.get(random.nextInt(roomy.size())));
-            if (material == Material.METAL && stage >= (src.w <= 16 ? 3 : 2))
-                for (int i = 0; i < scale; i++)
-                    pit(random, stage, roomy.get(random.nextInt(roomy.size())));
-            if (stage == 2 && material != Material.METAL)
-                crack(random, 2, large.get(random.nextInt(large.size())), 0);
-            else if (stage == 2)
-                pit(random, 2, roomy.get(random.nextInt(roomy.size())));
-            if (stage == 3) {
-                for (int i = 0; i < scale; i++)
-                    crack(random, 3, large.get(random.nextInt(large.size())), 1 + random.nextInt(CRACKS.length - 1));
-                for (int i = 0; i < 1 + scale; i++)
-                    chip(random, roomy.get(random.nextInt(roomy.size())));
-            }
-        }
-    }
-
-    /** Two or three parallel strokes, like something dragged across the surface. */
-    private void scratches(Random random, int stage, Island at) {
-        int dx, dy;
-        if (axle) {
-            // an axle rubs around its circumference: across the strip
-            boolean tall = at.height() >= at.width();
-            dx = tall ? 1 : 0;
-            dy = tall ? 0 : 1;
-        } else if (material == Material.WOOD && random.nextFloat() < .7f) {
-            dx = at.horizontalGrain ? 1 : 0;
-            dy = at.horizontalGrain ? 0 : 1;
-        } else {
-            dx = 1;
-            dy = random.nextBoolean() ? 1 : -1;
-        }
-        int strokes = Math.min(at.width(), at.height()) <= 5 ? 1 : 2 + random.nextInt(2);
-        int length = Math.min(3 + random.nextInt(3), Math.max(dx != 0 ? at.width() - 1 : at.height() - 1, 2));
-        // strokes sit side by side, one pixel apart
-        int px = dy != 0 && dx == 0 ? 2 : dx != 0 && dy == 0 ? 0 : 1;
-        int py = dx != 0 && dy == 0 ? 2 : dy != 0 && dx == 0 ? 0 : -1;
-        if (dx == 1 && dy == 1) { px = 2; py = 0; }
-        if (dx == 1 && dy == -1) { px = 2; py = 0; }
-
-        for (int attempt = 0; attempt < 30; attempt++) {
-            int sx = at.minX + random.nextInt(at.width());
-            int sy = at.minY + random.nextInt(at.height());
-            List<Integer> pixels = new ArrayList<>();
-            List<Integer> strength = new ArrayList<>();
-            int inside = 0, all = 0;
-            for (int s = 0; s < strokes; s++) {
-                int offset = s == 1 ? random.nextInt(2) : 0;
-                int len = length - (s == strokes - 1 ? 1 : 0);
-                for (int i = 0; i < len; i++) {
-                    int x = sx + s * px + (i + offset) * dx, y = sy + s * py + (i + offset) * dy;
-                    all++;
-                    if (islandAt(x, y) != at.id)
-                        continue;
-                    inside++;
-                    pixels.add(x);
-                    pixels.add(y);
-                    // 0 = gouge where the stroke starts, 2 = glint in the middle, 1 = the stroke
-                    strength.add(i == 0 && s == 0 ? 0 : i == len / 2 && s == 0 ? 2 : 1);
+        for (int edge = 0; edge < 4; edge++) {
+            int length = edge % 2 == 0 ? f.w : f.h, start = 1 + random.nextInt(stage), end = length - 1 - random.nextInt(stage);
+            for (int i = 0; i < length; i++)
+                if (i < start || i >= end) {
+                    int[] p = from(f, edge, i, 0);
+                    shade(p[0], p[1], edge < 2 ? .36f : .2f);
                 }
-            }
-            if (all > 0 && inside >= all * .8f) {
-                features.add(new Feature(stage, Kind.SCRATCH, toArray(pixels), toArray(strength)));
-                return;
+        }
+    }
+
+    private void marks(Face f, int stage, Random random) {
+        if (material == Material.METAL) {
+            metal(f, stage, random);
+            return;
+        }
+        if (!f.big())
+            return;
+        boolean plate = material == Material.STONE && f.w < 16;
+        if (plate && stage == 2)
+            groove(f, f.y + 5, .24f); // the same row on every plate: the groove runs around the wheel
+        if (stage < 3)
+            scratch(f, random);
+        int count = stage < 2 ? 0 : f.w > (stage == 3 ? 12 : 20) ? 2 : plate && stage == 2 ? random.nextInt(2) : 1;
+        for (int i = 0; i < count; i++) {
+            int edge = plate ? 2 * random.nextInt(2) : random.nextInt(4);
+            int across = edge % 2 == 0 ? f.w : f.h, depth = edge % 2 == 0 ? f.h : f.w;
+            int reach = plate && stage == 2 ? 4 : Math.min(depth * (stage == 2 ? 5 : 9) / 10, stage * 5);
+            crack(f, edge, across * (2 + random.nextInt(4)) / 8, reach, random);
+        }
+        if (stage == 3 && !plate)
+            chip(f, random);
+    }
+
+    /** One clean stroke, two pixels along for one across, with a shadow in the groove. */
+    private void scratch(Face f, Random random) {
+        boolean steep = random.nextBoolean();
+        int length = 4 + random.nextInt(2), lean = random.nextBoolean() ? 1 : -1;
+        int x = f.x + 1 + random.nextInt(f.w - 5), y = f.y + 1 + random.nextInt(f.h - 5);
+        for (int i = 0; i < length; i++) {
+            int px = x + (steep ? lean * (i / 2) : i), py = y + (steep ? i : lean * (i / 2));
+            if (owns(f, px, py) && owns(f, px + (steep ? 1 : 0), py + (steep ? 0 : 1))) {
+                shade(px, py, i == length - 1 ? .22f : .42f);
+                shade(px + (steep ? 1 : 0), py + (steep ? 0 : 1), -.2f);
             }
         }
     }
 
-    private void pit(Random random, int stage, Island at) {
-        int x = at.minX + random.nextInt(at.width()), y = at.minY + random.nextInt(at.height());
-        if (islandAt(x, y) == at.id)
-            features.add(new Feature(stage, Kind.PIT, new int[] { x, y }, new int[] { 1 }));
+    private void crack(Face f, int edge, int along, int length, Random random) {
+        int first = cracks.size(), right = edge % 2 == 0 ? 1 : 0;
+        int[] start = from(f, edge, along, 0), next = from(f, edge, along, 1);
+        CrackPath.walk(random, start[0], start[1], next[0] - start[0], next[1] - start[1], length, (px, py, deep) -> {
+            if (!owns(f, px, py))
+                return false;
+            cracks.add(new int[] { px, py, deep ? 1 : 0 });
+            return true;
+        });
+        List<int[]> crack = cracks.subList(first, cracks.size());
+        // the far edge of the split catches the light
+        for (int[] p : crack)
+            if (p[2] == 1 && owns(f, p[0] + right, p[1] + 1 - right))
+                shade(p[0] + right, p[1] + 1 - right, .34f);
+        for (int[] p : crack)
+            shade(p[0], p[1], p[2] == 1 ? -.78f : -.46f);
     }
 
-    /** Places a crack stamp; on wood it is turned to run with the grain. */
-    private void crack(Random random, int stage, Island at, int shape) {
-        String[] stamp = CRACKS[shape];
-        int h = stamp.length, w = stamp[0].length();
-        for (int attempt = 0; attempt < 60; attempt++) {
-            int rotation;
-            if (material == Material.WOOD)
-                rotation = at.horizontalGrain ? (random.nextBoolean() ? 1 : 3) : (random.nextBoolean() ? 0 : 2);
+    /** A knocked-off corner with a fresh, pale break behind it. */
+    private void chip(Face f, Random random) {
+        boolean right = random.nextBoolean(), low = random.nextBoolean();
+        int x = right ? f.x + f.w - 1 : f.x, y = low ? f.y + f.h - 1 : f.y, ix = right ? -1 : 1, iy = low ? -1 : 1;
+        shade(x, y, -.7f);
+        shade(x + ix, y, -.5f);
+        shade(x, y + iy, -.5f);
+        shade(x + ix, y + iy, .4f);
+    }
+
+    /** Old oil: a dark ring around the axle, and a band behind the tips where the teeth mesh. */
+    private void grease(Face f, int stage) {
+        if (!f.big() && f.w <= 8)
+            return;
+        for (int y = f.y; y < f.y + f.h; y++)
+            for (int x = f.x; x < f.x + f.w; x++) {
+                float fromAxle = Math.max(Math.abs(x + .5f - f.x - f.w / 2f), Math.abs(y + .5f - f.y - f.h / 2f)) - 2;
+                int fromTip = Math.min(x - f.x, f.x + f.w - 1 - x) - 3;
+                float d = f.big() ? fromAxle : fromTip;
+                if (d >= 0 && d < stage - 1 || f.big() && d >= 0 && d < stage && (x / 2 + y / 2) % 3 == 0)
+                    shade(x, y, -.3f);
+            }
+    }
+
+    /** Shafts wear in rings where they sit in a bearing, then rust, then crack right around. */
+    private void metal(Face f, int stage, Random random) {
+        if (stage > 1)
+            rust(f, f.h / 2 + stage, random);
+        if (f.h == f.w)
+            return;
+        int y = f.y + (stage * 5 + random.nextInt(3)) % (f.h - 3);
+        if (stage < 3) {
+            groove(f, y, .4f);
+            return;
+        }
+        int bend = random.nextInt(4);
+        for (int i = 0; i < f.w; i++) {
+            int py = y + ((i + bend) / 2 % 2); // ends meet, so the crack closes around the shaft
+            shade(f.x + i, py, -.85f);
+            shade(f.x + i, py + 1, .4f);
+            cracks.add(new int[] { f.x + i, py, 1 });
+        }
+        shade(f.x + bend, y - 1, -.5f);
+    }
+
+    /** A ring worn into the surface: polished rim, shadow below. */
+    private void groove(Face f, int y, float depth) {
+        for (int x = f.x; x < f.x + f.w; x++) {
+            shade(x, y, depth);
+            shade(x, y + 1, -depth);
+        }
+    }
+
+    /** A stain grown pixel by pixel from one spot; it wraps around the shaft. */
+    private void rust(Face f, int size, Random random) {
+        int x = random.nextInt(f.w), y = random.nextInt(f.h);
+        for (int i = 0; i < size; i++) {
+            tint(f.x + Math.floorMod(x, f.w), f.y + Math.floorMod(y, f.h), RUST, i < size / 2 ? .7f : .42f);
+            if (random.nextBoolean())
+                x += random.nextBoolean() ? 1 : -1;
             else
-                rotation = random.nextInt(4);
-            boolean mirror = random.nextBoolean();
-            int rw = rotation % 2 == 0 ? w : h, rh = rotation % 2 == 0 ? h : w;
-            int ox = at.minX - rw / 2 + random.nextInt(Math.max(1, at.width() + rw / 2));
-            int oy = at.minY - rh / 2 + random.nextInt(Math.max(1, at.height() + rh / 2));
-            List<Integer> pixels = new ArrayList<>();
-            List<Integer> strength = new ArrayList<>();
-            int inside = 0, deep = 0;
-            for (int y = 0; y < h; y++)
-                for (int x = 0; x < w; x++) {
-                    char ch = stamp[y].charAt(x);
-                    if (ch == '.')
-                        continue;
-                    int sx = mirror ? w - 1 - x : x;
-                    int[] r = switch (rotation) {
-                        case 1 -> new int[] { h - 1 - y, sx };
-                        case 2 -> new int[] { w - 1 - sx, h - 1 - y };
-                        case 3 -> new int[] { y, w - 1 - sx };
-                        default -> new int[] { sx, y };
-                    };
-                    int px = ox + r[0], py = oy + r[1];
-                    deep++;
-                    if (islandAt(px, py) != at.id)
-                        continue;
-                    inside++;
-                    pixels.add(px);
-                    pixels.add(py);
-                    strength.add(ch == '#' ? 2 : 1);
-                }
-            // a crack may run off the face, but most of it has to be on it
-            if (deep > 0 && inside >= deep * .75f && inside >= 3) {
-                features.add(new Feature(stage, Kind.CRACK, toArray(pixels), toArray(strength)));
-                return;
-            }
+                y++;
         }
     }
 
-    /** A knocked-off corner. */
-    private void chip(Random random, Island at) {
-        int[][] corners = { { at.minX, at.minY }, { at.maxX, at.minY }, { at.minX, at.maxY }, { at.maxX, at.maxY } };
-        int[] c = corners[random.nextInt(4)];
-        if (islandAt(c[0], c[1]) != at.id)
-            return;
-        int ix = c[0] == at.minX ? 1 : -1, iy = c[1] == at.minY ? 1 : -1;
-        features.add(new Feature(3, Kind.CHIP, new int[] { c[0], c[1], c[0] + ix, c[1], c[0], c[1] + iy }, new int[] { 2, 1, 1 }));
-    }
-
-    private static int[] toArray(List<Integer> list) {
-        int[] out = new int[list.size()];
-        for (int i = 0; i < out.length; i++)
-            out[i] = list.get(i);
-        return out;
-    }
-
-    // ------------------------------------------------------------------ painting
-
-    private Img wear(int stage) {
-        Img out = src.copy();
-        if (stage <= 0)
-            return out;
-
-        if (material == Material.STONE && stage >= 2)
-            smoothStone(out, stage == 2 ? .35f : .65f);
-        if (material == Material.WOOD && stage == 3)
+    /** Grinding evens the stone out: pixels move towards neighbours of a similar colour, which flattens the relief but keeps its outlines. */
+    private static Img polish(Img src, int passes) {
+        Img from = src;
+        for (int pass = 1; pass < passes; pass++) {
+            Img to = from.copy();
             for (int y = 0; y < src.h; y++)
-                for (int x = 0; x < src.w; x++)
-                    if (usable(x, y))
-                        out.set(x, y, lighter(out.get(x, y), .08f)); // dried out, a little paler
-
-        edges(out, stage);
-        if (stage >= 2)
-            grime(out, stage);
-
-        for (Feature f : features) {
-            if (f.stage > stage)
-                continue;
-            for (int i = 0; i < f.strength.length; i++) {
-                int x = f.pixels[i * 2], y = f.pixels[i * 2 + 1];
-                if (!usable(x, y))
-                    continue;
-                int c = out.get(x, y);
-                int s = f.strength[i];
-                switch (f.kind) {
-                    case SCRATCH -> out.set(x, y, s == 0 ? darker(c, .24f) : s == 2 ? lighter(c, .5f) : lighter(c, .3f));
-                    case PIT -> {
-                        out.set(x, y, darker(c, .42f));
-                        if (usable(x + 1, y + 1))
-                            out.set(x + 1, y + 1, lighter(out.get(x + 1, y + 1), .3f));
+                for (int x = 0; x < src.w; x++) {
+                    int c = from.get(x, y), r = 0, g = 0, b = 0, n = 0;
+                    if (Colors.r(c) - Colors.b(c) > 30)
+                        continue; // wooden braces are not ground
+                    for (int i = 0; i < 9; i++) {
+                        int nx = x + i % 3 - 1, ny = y + i / 3 - 1;
+                        if (!src.inside(nx, ny) || Colors.distance(c, from.get(nx, ny)) > 12_000)
+                            continue;
+                        int o = from.get(nx, ny);
+                        r += Colors.r(o);
+                        g += Colors.g(o);
+                        b += Colors.b(o);
+                        n++;
                     }
-                    case CHIP -> out.set(x, y, darker(c, s == 2 ? .62f : .3f));
-                    case CRACK -> out.set(x, y, darker(c, s == 2 ? (f.stage == 3 ? .9f : .78f) : .5f));
+                    to.set(x, y, Colors.argb(Colors.a(c), r / n, g / n, b / n));
                 }
-            }
-            if (f.kind == Kind.CRACK)
-                lip(out, f);
+            from = to;
         }
-        return out;
+        return from;
     }
 
-    /** The lower edge of a crack catches the light. */
-    private void lip(Img out, Feature crack) {
-        Set<Long> core = new HashSet<>();
-        for (int i = 0; i < crack.strength.length; i++)
-            core.add(key(crack.pixels[i * 2], crack.pixels[i * 2 + 1]));
-        for (int i = 0; i < crack.strength.length; i++) {
-            if (crack.strength[i] < 2)
-                continue;
-            int x = crack.pixels[i * 2] + 1, y = crack.pixels[i * 2 + 1] + 1;
-            if (usable(x, y) && !core.contains(key(x, y)) && islandAt(x, y) == islandAt(x - 1, y - 1))
-                out.set(x, y, lighter(out.get(x, y), .32f));
-        }
-    }
+    // ------------------------------------------------------------------ hardening compound
 
-    private static long key(int x, int y) {
-        return ((long) x << 32) | (y & 0xFFFFFFFFL);
-    }
-
-    /**
-     * Lit edges (top, left) wear bright in an even dashed line, outer corners rub bare;
-     * from stage 2 grime settles along the shaded edges (bottom, right).
-     */
-    private void edges(Img out, int stage) {
-        for (int y = 0; y < src.h; y++)
-            for (int x = 0; x < src.w; x++) {
-                int id = islandAt(x, y);
-                if (id <= 0)
-                    continue;
-                boolean top = islandAt(x, y - 1) != id, left = islandAt(x - 1, y) != id;
-                boolean bottom = islandAt(x, y + 1) != id, right = islandAt(x + 1, y) != id;
-                int c = out.get(x, y);
-                boolean corner = (top || bottom) && (left || right);
-                if (corner && (top && left || stage >= 2)) {
-                    out.set(x, y, lighter(c, stage == 1 ? .3f : .5f));
-                    continue;
-                }
-                if ((top || left) && stage >= 1) {
-                    // a dash pattern that runs along the edge: three on, one off
-                    int along = top ? x : y;
-                    int phase = (int) (noise(id, 0, 3) * 4);
-                    boolean on = (along + phase) % 4 != 0;
-                    if (stage == 1)
-                        on = on && noise(along, id, 5) < .45f;
-                    if (on)
-                        out.set(x, y, lighter(c, stage == 3 ? .4f : .28f));
-                } else if ((bottom || right) && stage >= 2) {
-                    int along = bottom ? x : y;
-                    if ((along + id) % 3 != 0 || stage == 3)
-                        out.set(x, y, darker(c, .22f));
-                }
-            }
-    }
-
-    /** Oil and dust: a flat stain, one shade darker, in the middle of a face with a ragged rim. */
-    private void grime(Img out, int stage) {
-        float reach = stage == 2 ? .5f : .75f;
-        for (Island i : islands) {
-            if (i.area < 16 || Math.min(i.width(), i.height()) < 4)
-                continue;
-            float rx = Math.max(1, i.width() / 2f), ry = Math.max(1, i.height() / 2f);
-            for (int y = i.minY; y <= i.maxY; y++)
-                for (int x = i.minX; x <= i.maxX; x++) {
-                    if (islandAt(x, y) != i.id)
-                        continue;
-                    float dx = (x + .5f - i.cx() - .5f) / rx, dy = (y + .5f - i.cy() - .5f) / ry;
-                    float d = (float) Math.sqrt(dx * dx + dy * dy) / reach;
-                    if (d < .72f || d < 1f && noise(x, y, 11) < (1 - d) / .28f * .6f)
-                        out.set(x, y, darker(out.get(x, y), .18f));
-                }
-        }
-    }
-
-    private void smoothStone(Img out, float t) {
-        long r = 0, g = 0, b = 0, n = 0;
-        for (int y = 0; y < src.h; y++)
-            for (int x = 0; x < src.w; x++)
-                if (usable(x, y)) {
-                    int c = src.get(x, y);
-                    r += Colors.r(c);
-                    g += Colors.g(c);
-                    b += Colors.b(c);
-                    n++;
-                }
-        if (n == 0)
+    /** Dried compound: a band around a shaft, or a spill over an edge of the face. It is fringed with gold. */
+    private void coat(Face f, Random random) {
+        boolean band = material == Material.METAL && f.h > f.w;
+        if (!band && !f.big() || f.w < f.h && !band && random.nextBoolean())
             return;
-        int mean = Colors.rgb((int) (r / n), (int) (g / n), (int) (b / n));
-        for (int y = 0; y < src.h; y++)
-            for (int x = 0; x < src.w; x++)
-                if (usable(x, y))
-                    out.set(x, y, snap(Colors.mix(out.get(x, y), mean, t)));
-    }
-
-    /**
-     * Hardening compound: it runs into scratches and cracks and beads into a few drops,
-     * leaving small golden traces in places.
-     */
-    private void coat(Img out, int stage) {
-        Random random = new Random(seed * 31 + 17);
-        int budget = src.w <= 16 ? 3 : 10;
-        for (Feature f : features) {
-            if (f.stage > stage || f.kind == Kind.CHIP || f.kind == Kind.PIT)
-                continue;
-            for (int i = 0; i < f.strength.length && budget > 0; i++) {
-                int x = f.pixels[i * 2], y = f.pixels[i * 2 + 1];
-                if (usable(x, y) && random.nextFloat() < (f.kind == Kind.CRACK ? .4f : .22f)) {
-                    out.set(x, y, tint(f.kind == Kind.CRACK ? BRASS_SHADE : BRASS, out.get(x, y)));
-                    budget--;
-                }
-            }
-        }
-        List<Island> roomy = bigIslands(3);
-        if (roomy.isEmpty())
-            return;
-        int drops = src.w <= 16 ? 2 : 3;
-        for (int d = 0; d < drops; d++) {
-            Island at = roomy.get(random.nextInt(roomy.size()));
-            for (int attempt = 0; attempt < 30; attempt++) {
-                int x = at.minX + random.nextInt(at.width()), y = at.minY + random.nextInt(at.height());
-                if (islandAt(x, y) != at.id || islandAt(x, y + 1) != at.id)
-                    continue;
-                // a bead: bright top, body, darker tail running down
-                out.set(x, y, tint(GOLD, out.get(x, y)));
-                out.set(x, y + 1, tint(BRASS_SHADE, out.get(x, y + 1)));
-                if (src.w > 16 && islandAt(x + 1, y) == at.id)
-                    out.set(x + 1, y, tint(BRASS, out.get(x + 1, y)));
-                break;
+        int edge = f.w == f.h ? random.nextInt(4) : 0, width = band ? f.w : 4 + random.nextInt(f.w / 3);
+        int start = random.nextInt(f.w - width + 1), top = band ? 1 + random.nextInt(Math.max(1, f.h - 7)) : 0, drip = random.nextInt(width);
+        for (int i = 0; i < width; i++) {
+            int length = i == drip ? 4 : band || i > 0 && i < width - 1 ? 2 : 1;
+            for (int j = 0; j < length; j++) {
+                int[] p = from(f, edge, start + i, top + j);
+                tint(p[0], p[1], j == length - 1 ? i == drip ? GOLD : BRASS : j == 0 ? STEEL_LIGHT : STEEL, .9f);
             }
         }
     }
 
-    /** Keeps the compound in tune with the shading already painted into the texture. */
-    private static int tint(int colour, int under) {
-        float l = Colors.lum(under);
-        return (Colors.a(under) << 24) | (Colors.scale(colour, .78f + l * .4f) & 0xFFFFFF);
+    /** The compound sets inside cracks as thin golden seams. */
+    private void fillCracks() {
+        for (int i = 0; i < cracks.size(); i++) {
+            int[] p = cracks.get(i);
+            tint(p[0], p[1], p[2] == 0 ? BRASS_DARK : i % 4 == 1 ? GOLD : BRASS, .9f);
+        }
     }
 }

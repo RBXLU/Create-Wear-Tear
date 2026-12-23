@@ -4,10 +4,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.google.gson.Gson;
@@ -17,6 +20,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
+import dev.createwear.client.assets.WearPainter.Face;
 import dev.createwear.client.assets.WearPainter.Material;
 
 /**
@@ -28,6 +32,9 @@ public final class WornAssets {
     public static final int SEEDS = 3;
     private static final String OUT = "assets/create_wear/";
     private static final String CREATE = "assets/create/";
+    private static final Set<Face> SHAFT_SIDE = Set.of(new Face(6, 0, 4, 16));
+    private static final List<Face> PLATE = List.of(new Face(0, 2, 7, 12), new Face(15, 2, 1, 12), new Face(0, 0, 7, 1), new Face(0, 15, 7, 1));
+    private static final List<Face> INSERT = List.of(new Face(0, 0, 32, 32), new Face(11, 4, 10, 3)); // the disc and its wooden frame
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     public interface Source {
@@ -115,32 +122,50 @@ public final class WornAssets {
     }
 
     private static void textures(Source source, Codec codec, Map<String, byte[]> files) throws IOException {
-        Map<String, Material> plain = new LinkedHashMap<>();
-        plain.put("cogwheel", Material.WOOD);
-        plain.put("large_cogwheel", Material.WOOD);
-        plain.put("cogwheel_axis", Material.METAL);
-        plain.put("axis", Material.METAL);
-        plain.put("axis_top", Material.METAL);
-
-        for (var entry : plain.entrySet()) {
-            Img src = load(source, codec, entry.getKey());
-            forEachVariant((stage, reinforced, seed) -> files.put(texturePath(entry.getKey(), stage, reinforced, seed),
-                codec.write(WearPainter.paint(src, entry.getValue(), stage, reinforced, seedOf(entry.getKey(), seed)))));
-        }
+        paintAll(source, codec, files, "cogwheel", Material.WOOD, faces(readModel(source, "cogwheel"), "#1_2"));
+        paintAll(source, codec, files, "large_cogwheel", Material.WOOD, faces(readModel(source, "large_cogwheel_shaftless"), "#4"));
+        paintAll(source, codec, files, "cogwheel_axis", Material.METAL, List.of(new Face(6, 0, 4, 6), new Face(6, 10, 4, 6))); // the gear hides the middle
+        paintAll(source, codec, files, "axis", Material.METAL, SHAFT_SIDE);
+        paintAll(source, codec, files, "axis_top", Material.METAL, Set.of(new Face(6, 6, 4, 4)));
 
         // the 16 plates of a crushing wheel share one texture: give them four different tiles to pick from
         Img plates = load(source, codec, "crushing_wheel_plates");
         Img insert = load(source, codec, "crushing_wheel_insert");
         forEachVariant((stage, reinforced, seed) -> {
-            int[] tileStages = { stage, stage, Math.max(stage == 3 ? 3 : stage - 1, 0), stage };
             Img[] tiles = new Img[4];
             for (int i = 0; i < 4; i++)
-                tiles[i] = WearPainter.paint(plates, Material.STONE, tileStages[i], reinforced, seedOf("plates", seed * 4 + i));
+                tiles[i] = WearPainter.paint(plates, Material.STONE, PLATE, stage, reinforced, seedOf("plates", seed * 4 + i));
             files.put(texturePath("crushing_wheel_plates", stage, reinforced, seed), codec.write(Img.grid(2, tiles)));
-            Img front = WearPainter.paint(insert, Material.STONE, stage, reinforced, seedOf("insert", seed * 2));
-            Img back = WearPainter.paint(insert, Material.STONE, stage, reinforced, seedOf("insert", seed * 2 + 1));
+            Img front = WearPainter.paint(insert, Material.STONE, INSERT, stage, reinforced, seedOf("insert", seed * 2));
+            Img back = WearPainter.paint(insert, Material.STONE, INSERT, stage, reinforced, seedOf("insert", seed * 2 + 1));
             files.put(texturePath("crushing_wheel_insert", stage, reinforced, seed), codec.write(Img.grid(2, front, back)));
         });
+    }
+
+    private static void paintAll(Source source, Codec codec, Map<String, byte[]> files, String texture, Material material, Collection<Face> faces) throws IOException {
+        Img src = load(source, codec, texture);
+        forEachVariant((stage, reinforced, seed) -> files.put(texturePath(texture, stage, reinforced, seed),
+            codec.write(WearPainter.paint(src, material, faces, stage, reinforced, seedOf(texture, seed)))));
+    }
+
+    /** The areas of a 32 px texture that the model shows; UVs count in sixteenths of it. */
+    private static Set<Face> faces(JsonObject model, String texture) {
+        Set<Face> faces = new LinkedHashSet<>();
+        for (JsonElement element : model.getAsJsonArray("elements"))
+            for (var face : element.getAsJsonObject().getAsJsonObject("faces").entrySet()) {
+                JsonObject data = face.getValue().getAsJsonObject();
+                if (!data.get("texture").getAsString().equals(texture))
+                    continue;
+                int[] uv = data.getAsJsonArray("uv").asList().stream().mapToInt(v -> Math.round(v.getAsFloat() * 2)).toArray();
+                faces.add(new Face(Math.min(uv[0], uv[2]), Math.min(uv[1], uv[3]), Math.abs(uv[2] - uv[0]), Math.abs(uv[3] - uv[1])));
+            }
+        return faces;
+    }
+
+    private static JsonObject readModel(Source source, String model) throws IOException {
+        try (InputStream in = source.open(CREATE + "models/block/" + model + ".json")) {
+            return JsonParser.parseString(new String(in.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
+        }
     }
 
     private interface VariantAction {
@@ -172,10 +197,7 @@ public final class WornAssets {
     // ------------------------------------------------------------------ cogwheels
 
     private static void gearModels(Source source, Map<String, byte[]> files, Part part, String model, Map<String, String> textureKeys) throws IOException {
-        JsonObject base;
-        try (InputStream in = source.open(CREATE + "models/block/" + model + ".json")) {
-            base = JsonParser.parseString(new String(in.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
-        }
+        JsonObject base = readModel(source, model);
         TEETH.put(part, teethOf(base, part));
         int teeth = TEETH.get(part).size();
 

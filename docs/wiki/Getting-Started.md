@@ -18,7 +18,7 @@ Nothing happens to parts that stand still. As soon as a part turns, it starts to
 - shafts, gearboxes, encased parts and machines last longer,
 - every part rolls its own build quality (±25% lifetime), so a factory never fails all at once.
 
-You will notice wear on the part itself: scratches at 30%, grime and cracks at 65%, and gears start losing teeth. At 100% the part breaks. See [How Wear Works](How-Wear-Works.md).
+You will notice wear on the part itself: scratches at 30%, oil, rust and cracks at 65%, and gears start losing teeth. At 100% the part breaks. See [How Wear Works](How-Wear-Works.md).
 
 ## A first look
 

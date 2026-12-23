@@ -57,7 +57,7 @@ The coating does not lift a part's rated speed and does not protect against the 
 
 ## How to recognise a hardened part
 
-- The part carries small golden traces of the coating.
+- The part carries dried runs of dark compound with a golden fringe. When it cracks, the cracks show as golden seams.
 - Goggles show **Hardened** next to the condition.
 - A mined hardened part keeps its coating, and its tooltip says **Hardened coating**.
 
