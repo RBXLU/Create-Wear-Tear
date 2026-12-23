@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Draws the project icon in the style of Create's own icon: a flat-shaded blocky illustration with a
-white sticker outline, breaking out of a blue blueprint disc. Everything is original art, rendered
-by the tiny z-buffered rasteriser below. Writes the project icon and the mod list logo inside the jar.
+Draws the project icon in the style of Create and its addons: one chunky object with cel shading
+and a white outline on a blue blueprint disc. Everything is original art, rendered by the tiny
+rasteriser below. Writes the project icon and the mod list logo inside the jar.
 
     python3 tools/draw_icon.py
 """
@@ -16,18 +16,16 @@ ROOT = Path(__file__).resolve().parent.parent
 SIZE, SS = 512, 4
 W = SIZE * SS
 
-# palettes: top, front, side, underside
-WOOD = [(255, 214, 148), (238, 158, 90), (192, 102, 60), (128, 58, 42)]
-HUB = [(255, 230, 182), (250, 192, 122), (204, 124, 72), (138, 66, 46)]
-SPLIT = [(255, 242, 204), (253, 228, 172), (232, 196, 136), (196, 154, 102)]
-ANDESITE = [(228, 233, 226), (182, 190, 182), (132, 140, 134), (94, 100, 96)]
-LIGHT = np.array([-.45, .7, .55]) / np.linalg.norm([-.45, .7, .55])
-FRONT, HUB_ID = 1, 2          # face ids: cracks are only drawn on the gear's front face
+# colour ramps from deep shadow to highlight
+WOOD = [(58, 24, 38), (104, 42, 56), (156, 66, 62), (206, 100, 68), (238, 148, 84), (255, 196, 122), (255, 232, 180)]
+SPLIT = [(214, 150, 102), (228, 170, 116), (240, 192, 134), (250, 212, 156), (255, 228, 180), (255, 240, 206), (255, 249, 230)]
+ANDESITE = [(34, 42, 54), (54, 66, 78), (82, 97, 106), (118, 134, 138), (156, 170, 168), (196, 206, 198), (232, 236, 226)]
+RAMPS = np.array([WOOD, SPLIT, ANDESITE], np.float32)
+CRACK = (46, 18, 32)
 
-T = 1.25                      # half thickness of the gear
-TEETH, BROKEN = 8, (1, 2)
-R_BODY, R_TIP, R_STUB, HALF = 6.4, 9.5, 6.9, 1.6
-PHASE = 10
+TEETH, BROKEN, PHASE = 8, 1, 8
+R_IN, R_OUT, R_TIP, HALF, BREAK = 4.5, 6.8, 9.8, 1.8, 7.2
+Z_RIM, Z_WEB, Z_TOOTH, Z_SHAFT = 1.8, .9, 1.4, 3.4
 
 
 def rot(yaw, tilt, roll):
@@ -44,188 +42,177 @@ def polar(a, r, t=0.0):
     return c * r - s * t, s * r + c * t
 
 
-def prism(poly, z0, z1, pal, front_id=0, split=()):
-    """Extrudes a star-shaped CCW polygon; edges listed in `split` show fresh, pale wood."""
-    faces = [([(x, y, z1) for x, y in poly], pal, front_id), ([(x, y, z0) for x, y in reversed(poly)], pal, 0)]
-    for i, (a, b) in enumerate(zip(poly, poly[1:] + poly[:1])):
-        faces.append(([(*a, z0), (*b, z0), (*b, z1), (*a, z1)], SPLIT if i in split else pal, 0))
-    return faces
+def ngon(n, r, a):
+    return [polar(a + k * 360 / n, r) for k in range(n)]
 
 
-def moved(faces, pivot, turn, to):
-    pivot, to = np.array(pivot), np.array(to)
-    return [((np.array(f) - pivot) @ turn.T + to, pal, fid) for f, pal, fid in faces]
+def inset(poly, d):
+    """Moves every edge of a CCW polygon inwards by d."""
+    p = np.array(poly, float)
+    e = np.roll(p, -1, 0) - p
+    n = np.column_stack([-e[:, 1], e[:, 0]]) / np.linalg.norm(e, axis=1)[:, None]
+    m = np.roll(n, 1, 0)
+    return p + (n + m) * d / (1 + (n * m).sum(1))[:, None]
 
 
-JAG = [(-.35, -.55), (.4, .05), (-.2, .75)]   # the break line across a tooth, (radial, sideways)
+def wall(low, z0, high, z1, ramp, split=()):
+    k = len(low)
+    return [([(*low[i], z0), (*low[(i + 1) % k], z0), (*high[(i + 1) % k], z1), (*high[i], z1)], 1 if i in split else ramp) for i in range(k)]
+
+
+def block(poly, z0, z1, ramp=0, bevel=.28, split=()):
+    """An extruded polygon with a bevelled front; walls listed in `split` show fresh wood."""
+    top = inset(poly, bevel)
+    return wall(poly, z0, poly, z1 - bevel, ramp, split) + wall(poly, z1 - bevel, top, z1, ramp, split) + [([(*p, z1) for p in top], ramp)]
+
+
+JAG = [(-.5, -.75), (.55, -.1), (-.35, .6), (.3, 1.05)]   # the break across a tooth: (radial, sideways)
+
+
+def tooth(k, r0, r1, z=Z_TOOTH, **style):
+    a = PHASE + k * 360 / TEETH
+    return block([polar(a, r0, -HALF), polar(a, r1, -HALF), polar(a, r1, HALF), polar(a, r0, HALF)], -z, z, **style)
 
 
 def gear():
-    faces = prism([polar(PHASE + 11.25 + k * 22.5, R_BODY) for k in range(16)], -T, T, WOOD, FRONT)
+    outer, hole = ngon(16, R_OUT, PHASE + 11.25), ngon(16, R_IN, PHASE + 11.25)
+    bevel_out, bevel_in = inset(outer, .3), ngon(16, R_IN + .3, PHASE + 11.25)
+    faces = wall(outer, -Z_RIM, outer, Z_RIM - .3, 0) + wall(outer, Z_RIM - .3, bevel_out, Z_RIM, 0)
+    faces += wall(bevel_out, Z_RIM, bevel_in, Z_RIM, 0) + wall(bevel_in, Z_RIM, hole, Z_RIM - .3, 0) + wall(hole, Z_RIM - .3, hole, Z_WEB, 0)
+    faces += [([(*p, Z_WEB) for p in hole], 0)]
     for k in range(TEETH):
-        a = PHASE + k * 45
-        if k not in BROKEN:
-            faces += prism([polar(a, 5.8, -HALF), polar(a, R_TIP, -HALF), polar(a, R_TIP, HALF), polar(a, 5.8, HALF)], -T, T, WOOD, FRONT)
+        if k != BROKEN:
+            faces += tooth(k, R_OUT - .7, R_TIP)
+    a = PHASE + BROKEN * 45
+    faces += block([polar(a, R_OUT - .7, -HALF), polar(a, BREAK, -HALF), *(polar(a, BREAK + r, t) for r, t in JAG), polar(a, BREAK, HALF),
+                    polar(a, R_OUT - .7, HALF)], -Z_TOOTH, Z_TOOTH, bevel=.12, split=range(1, 6))
+    faces += block(ngon(4, 3.9, PHASE + 45), Z_WEB, Z_RIM, bevel=.2)
+    return faces + block(ngon(4, 2, PHASE + 45), Z_WEB, Z_SHAFT, 2, .22)
+
+
+def fragment(turn, to):
+    a = PHASE + BROKEN * 45
+    piece = [polar(a, BREAK, -HALF), polar(a, R_TIP, -HALF), polar(a, R_TIP, HALF), polar(a, BREAK, HALF),
+             *(polar(a, BREAK + r, t) for r, t in JAG[::-1])]
+    pivot = np.array((*polar(a, (BREAK + R_TIP) / 2), 0))
+    back = [([(x, y, -Z_TOOTH) for x, y in piece[::-1]], 0)]
+    return [((np.array(f) - pivot) @ turn.T * 1.2 + to, ramp) for f, ramp in block(piece, -Z_TOOTH, Z_TOOTH, bevel=.2, split=range(3, 8)) + back]
+
+
+def raster(faces, size, scale, centre):
+    """Orthographic z-buffer: depth, face normal, ramp index and position of every pixel."""
+    depth, info = np.full((size, size), -1e9), np.zeros((size, size, 7), np.float32)
+    for pts, ramp in faces:
+        p = np.asarray(pts, float)
+        normal = sum(np.cross(a, b) for a, b in zip(p, np.roll(p, -1, 0)))
+        normal = normal / np.linalg.norm(normal)
+        if normal[2] <= 1e-6:
             continue
-        jag = [polar(a, R_STUB + dr, t) for dr, t in JAG]
-        stub = [polar(a, 5.8, -HALF), polar(a, R_STUB, -HALF), *jag, polar(a, R_STUB, HALF), polar(a, 5.8, HALF)]
-        faces += prism(stub, -T, T, WOOD, FRONT, split=range(1, 5))
-    faces += prism([polar(PHASE + 22.5 + k * 45, 3.3) for k in range(8)], T - .2, T + .45, HUB, HUB_ID)
-    faces += prism([polar(45 + k * 90, 1.75) for k in range(4)], -T, T + 1.7, ANDESITE)
-    return faces
+        s = p[:, :2] * (scale, -scale) + centre
+        x0, y0 = np.maximum(s.min(0).astype(int), 0)
+        x1, y1 = np.minimum(s.max(0).astype(int) + 2, size)
+        if x0 >= x1 or y0 >= y1:
+            continue
+        mask = Image.new("1", (int(x1 - x0), int(y1 - y0)))
+        ImageDraw.Draw(mask).polygon([tuple(q) for q in s - (x0, y0)], fill=1)
+        gy, gx = np.mgrid[y0:y1, x0:x1]
+        wx, wy = (gx - centre[0]) / scale, (centre[1] - gy) / scale
+        z = p[0, 2] - ((wx - p[0, 0]) * normal[0] + (wy - p[0, 1]) * normal[1]) / normal[2]
+        win = np.asarray(mask) & (z > depth[y0:y1, x0:x1])
+        depth[y0:y1, x0:x1][win] = z[win]
+        info[y0:y1, x0:x1][win] = np.column_stack([np.broadcast_to([*normal, ramp], (win.sum(), 4)), wx[win], wy[win], z[win]])
+    return depth, info
 
 
-def fragments():
-    faces = []
-    for k, where, dist, turn in ((1, 30, 13.0, rot(40, -35, 25)), (2, 72, 13.6, rot(55, 35, 20))):
-        a = PHASE + k * 45
-        jag = [polar(a, R_STUB + dr, t) for dr, t in reversed(JAG)]
-        piece = [polar(a, R_STUB, -HALF), polar(a, R_TIP, -HALF), polar(a, R_TIP, HALF), polar(a, R_STUB, HALF), *jag]
-        pivot = (*polar(a, (R_STUB + R_TIP) / 2), 0)
-        faces += moved(prism(piece, -T, T, WOOD, split=range(3, 7)), pivot, turn, (*polar(where, dist), 1.5))
-    for where, dist, size, turn in ((52, 10.9, .5, rot(30, 30, 10)), (90, 11.4, .38, rot(-20, 45, 30)), (14, 10.6, .32, rot(50, 10, 60))):
-        cube = [polar(45 + q * 90, size * 1.41) for q in range(4)]
-        faces += moved(prism(cube, -size, size, SPLIT), (0, 0, 0), turn, (*polar(where, dist), 1.2))
-    return faces
+LAMP = np.array([-13., 24., 19.])
 
 
-class Raster:
-    def __init__(self):
-        self.colour = np.zeros((W, W, 3), np.float32)
-        self.depth = np.full((W, W), -1e9, np.float32)
-        self.ids = np.full((W, W), -1, np.int8)
-
-    def poly(self, p, colour, fid):
-        c = p.mean(axis=0)
-        for a, b in zip(p, np.roll(p, -1, axis=0)):
-            self.tri(np.array([c, a, b]), colour, fid)
-
-    def tri(self, p, colour, fid):
-        x0, y0 = np.maximum(p[:, :2].min(axis=0).astype(int), 0)
-        x1, y1 = np.minimum(p[:, :2].max(axis=0).astype(int) + 1, W)
-        (ax, ay, az), (bx, by, bz), (cx, cy, cz) = p
-        d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
-        if x0 >= x1 or y0 >= y1 or abs(d) < 1e-9:
-            return
-        gy, gx = np.mgrid[y0:y1, x0:x1] + .5
-        l1 = ((by - cy) * (gx - cx) + (cx - bx) * (gy - cy)) / d
-        l2 = ((cy - ay) * (gx - cx) + (ax - cx) * (gy - cy)) / d
-        l3 = 1 - l1 - l2
-        z = l1 * az + l2 * bz + l3 * cz
-        win = (l1 >= -1e-6) & (l2 >= -1e-6) & (l3 >= -1e-6) & (z > self.depth[y0:y1, x0:x1])
-        self.depth[y0:y1, x0:x1][win] = z[win]
-        self.colour[y0:y1, x0:x1][win] = colour
-        self.ids[y0:y1, x0:x1][win] = fid
+def shade(depth, info, faces):
+    """Cel shading: a near lamp gives soft steps along a face, a shadow map drops two tones."""
+    pos, normal = info[..., 4:7], info[..., :3]
+    to = LAMP - pos
+    lit = (normal * to).sum(-1) / np.linalg.norm(to, axis=-1)
+    f = LAMP / np.linalg.norm(LAMP)
+    r = np.cross((0, 1, 0), f); r /= np.linalg.norm(r)
+    view = np.array([r, np.cross(f, r), f])
+    n, k = 1400, 48
+    lamp_depth, _ = raster([(np.asarray(p, float) @ view.T, ramp) for p, ramp in faces], n, k, (n / 2, n / 2))
+    q = pos @ view.T
+    ix, iy = ((q[..., i] * s * k + n / 2).round().astype(int).clip(0, n - 1) for i, s in ((0, 1), (1, -1)))
+    shadow = (lamp_depth[iy, ix] > q[..., 2] + .15) & (lit > .12)
+    tone = np.clip(lit * 5.4 + 1.2, 0, 6) - 1.7 * shadow
+    return RAMPS[info[..., 3].astype(int), tone.round().astype(int).clip(0, 6)]
 
 
-class Camera:
-    def __init__(self, m, scale, centre):
-        self.m, self.scale, self.centre = m, scale, centre
-
-    def __call__(self, pts):
-        w = np.asarray(pts, float) @ self.m.T
-        return np.column_stack([w[:, 0] * self.scale + self.centre[0], -w[:, 1] * self.scale + self.centre[1], w[:, 2]])
-
-    def render(self, faces):
-        raster = Raster()
-        for pts, pal, fid in faces:
-            world = np.asarray(pts, float) @ self.m.T
-            normal = sum(np.cross(a, b) for a, b in zip(world, np.roll(world, -1, axis=0)))
-            normal /= np.linalg.norm(normal)
-            if normal[2] <= 0:
-                continue
-            lit = float(normal @ LIGHT)
-            tone = 0 if normal[1] > .55 else 1 if lit > .35 else 2 if lit > -.1 else 3
-            raster.poly(self(pts), pal[tone], fid)
-        return raster
-
-
-def crack(path, width):
-    """A tapered crack along `path` in gear coordinates, as a polygon."""
+def ribbon(path, width):
+    """A tapered crack along `path` as a polygon."""
     p = np.array(path, float)
-    left, right = [], []
-    for i, pt in enumerate(p):
-        t = p[min(i + 1, len(p) - 1)] - p[max(i - 1, 0)]
-        n = np.array([-t[1], t[0]]) / np.linalg.norm(t) * width * (1 - i / (len(p) - 1)) / 2
-        left.append(pt + n)
-        right.append(pt - n)
-    return left + right[::-1]
+    t = np.gradient(p, axis=0)
+    n = np.column_stack([-t[:, 1], t[:, 0]]) / np.linalg.norm(t, axis=1)[:, None] * width / 2 * np.linspace(1, .2, len(p))[:, None]
+    return np.vstack([p + n, (p - n)[::-1]])
 
 
-CRACKS = [
-    ([(4.9, 4.7), (3.9, 3.6), (4.3, 2.8), (3.1, 2.1), (2.6, 1.2)], .62),
-    ([(3.9, 3.6), (2.6, 4.1), (2.1, 3.5)], .34),
-    ([(-8.6, -4.6), (-6.9, -3.3), (-6.2, -3.9), (-4.6, -2.6), (-3.6, -2.9)], .58),
-    ([(-6.2, -3.9), (-6.4, -5.1)], .3),
-    ([(2.8, -9.0), (2.3, -7.1), (3.0, -6.0), (2.2, -4.8)], .5),
-]
+# (distance from the centre, sideways), along the gap between two teeth
+CRACK_ANGLE = PHASE + 202.5
+CRACKS = [([(7.0, 0), (6.2, -.6), (5.2, .6), (4.2, -.4), (3.3, .7), (2.5, -.2), (1.7, .5)], 1.7),
+          ([(5.2, .6), (5.6, 1.9), (5.1, 3.0)], .9)]
 
 
-def decorate(raster, cam):
-    """Cracks with a pale lower lip, clipped to the gear's front face."""
-    layer = Image.new("RGBA", (W, W))
-    draw = ImageDraw.Draw(layer)
-    for path, width in CRACKS:
-        for shift, colour in (((.16, -.2), (255, 226, 170, 255)), ((0, 0), (86, 34, 28, 255))):
-            pts = [(x + shift[0], y + shift[1], T) for x, y in crack(path, width)]
-            draw.polygon([tuple(q) for q in cam(pts)[:, :2]], fill=colour)
-    deco = np.asarray(layer, np.float32)
-    a = deco[..., 3:] / 255 * (raster.ids == FRONT)[..., None]
-    raster.colour = raster.colour * (1 - a) + deco[..., :3] * a
-
-
-def dilate(alpha, r):
-    out = alpha.copy()
-    for dy in range(-r, r + 1):
-        for dx in range(-r, r + 1):
-            if dx * dx + dy * dy <= r * r:
-                out = np.maximum(out, np.roll(alpha, (dy, dx), axis=(0, 1)))
-    return out
+def cracks(colour, info, m, scale, centre):
+    """Paints the cracks on the rim and hub, then on the web below, each at its own height."""
+    facing, height = info[..., :3] @ m[:, 2], info[..., 4:7] @ m[:, 2]
+    for z, reach in ((Z_RIM, .31), (Z_WEB, .01)):
+        level = (facing > .5) & (np.abs(height - z) < reach) & (info[..., 3] == 0)
+        for shift, ink in ((.22, WOOD[6]), (0, CRACK)):
+            layer = Image.new("1", (W, W))
+            for path, width in CRACKS:
+                p = np.array([(*polar(CRACK_ANGLE, r, t + shift), z) for r, t in ribbon(path, width)]) @ m.T
+                ImageDraw.Draw(layer).polygon([tuple(q) for q in p[:, :2] * (scale, -scale) + centre], fill=1)
+            colour[np.asarray(layer) & level] = ink
 
 
 def disc():
     """Blueprint disc in the proportions of Create's icon (measured on a 250 px copy)."""
     k = SIZE / 250
-    y, x = np.mgrid[0:SIZE, 0:SIZE] + .5
-    x, y = x - SIZE / 2, y - SIZE / 2
+    y, x = np.mgrid[0:SIZE, 0:SIZE] + .5 - SIZE / 2
     d = np.hypot(x, y)
     step = 61 * k
     rgb = np.full((SIZE, SIZE, 3), (83., 151., 210.))
-    thin = (np.abs((x + step / 2) % step - step / 2) < 3 * k) | (np.abs((y + step / 2) % step - step / 2) < 3 * k)
-    thick = (np.abs(x + step) < 6.5 * k) | (np.abs(y + step) < 6.5 * k)
-    rgb[thin] = (91, 161, 217)
-    rgb[thick] = (114, 188, 238)
-    inner = 113.5 * k
-    t = np.clip((d / inner - .64) / .36, 0, 1)
+    rgb[(np.abs((x + step / 2) % step - step / 2) < 3 * k) | (np.abs((y + step / 2) % step - step / 2) < 3 * k)] = (91, 161, 217)
+    rgb[(np.abs(x + step) < 6.5 * k) | (np.abs(y + step) < 6.5 * k)] = (114, 188, 238)
+    t = np.clip((d / (113.5 * k) - .64) / .36, 0, 1)
     rgb *= 1 - .32 * (t * t * (3 - 2 * t))[..., None]
-    blue = np.clip(inner - d + .5, 0, 1)[..., None]
-    rgb = rgb * blue + 255 * (1 - blue)
-    return np.dstack([rgb, np.clip(120 * k - d + .5, 0, 1) * 255])
+    return rgb, np.clip(113.5 * k - d + .5, 0, 1)[..., None], np.clip(120 * k - d + .5, 0, 1)[..., None]
+
+
+def grow(mask, r):
+    """Widens a mask by r pixels in small round steps, so that the outline stays smooth."""
+    for _ in range(r // 4):
+        mask = np.any([np.roll(mask, (dy, dx), (0, 1)) for dy in range(-4, 5) for dx in range(-4, 5) if dx * dx + dy * dy <= 17], axis=0)
+    return mask
+
+
+def shrink(image):
+    return image.reshape(SIZE, SS, SIZE, SS, -1).mean((1, 3))
+
+
+POSE, SCALE, CENTRE = rot(-26, 24, -6), 18.6 * SS, (W * .435, W * .565)
+FLY = rot(35, 25, -35), np.array([7.6, 8.4, 1.5])
 
 
 def main():
-    cam = Camera(rot(-24, 22, -14), 19.5 * SS, (W * .45, W * .56))
-    raster = cam.render(gear() + fragments())
-    decorate(raster, cam)
-
-    rgba = np.dstack([raster.colour, (raster.ids >= 0) * 255]).astype(np.uint8)
-    obj = np.asarray(Image.fromarray(rgba, "RGBA").resize((SIZE, SIZE), Image.LANCZOS), np.float32)
-    back = disc()
-    sticker = dilate(obj[..., 3] / 255, 12)
-
-    rgb = back[..., :3]
-    alpha = back[..., 3] / 255
-
-    for layer_rgb, layer_a in ((np.full((SIZE, SIZE, 3), 255.), sticker), (obj[..., :3], obj[..., 3] / 255)):
-        a = layer_a[..., None]
-        out_a = alpha + layer_a * (1 - alpha)
-        rgb = (layer_rgb * a + rgb * alpha[..., None] * (1 - a)) / np.maximum(out_a, 1e-6)[..., None]
-        alpha = out_a
-
-    icon = Image.fromarray(np.dstack([rgb, alpha * 255]).clip(0, 255).astype(np.uint8), "RGBA")
+    faces = [(np.asarray(p, float) @ POSE.T, ramp) for p, ramp in gear()] + fragment(FLY[0] @ POSE, FLY[1])
+    depth, info = raster(faces, W, SCALE, CENTRE)
+    colour = shade(depth, info, faces)
+    cracks(colour, info, POSE, SCALE, CENTRE)
+    solid = depth > -1e8
+    body, outline = shrink(solid), shrink(grow(solid, 9 * SS))
+    blue, inner, edge = disc()
+    rgb = blue * (1 - outline) + 255 * (outline - body) + shrink(colour * solid[..., None])
+    rgb = rgb * inner + 255 * (1 - inner)
+    icon = Image.fromarray(np.dstack([rgb, edge * 255]).clip(0, 255).round().astype(np.uint8), "RGBA")
     icon.save(ROOT / "docs/icon.png", optimize=True)
     icon.resize((256, 256), Image.LANCZOS).save(ROOT / "src/main/resources/logo.png", optimize=True)
-    print("icon and logo written")
 
 
 if __name__ == "__main__":
