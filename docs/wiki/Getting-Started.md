@@ -4,7 +4,7 @@
 
 1. Install NeoForge 21.1.219 or newer for Minecraft 1.21.1.
 2. Put **Create** 6.0.10 or newer (below 6.1) into the `mods` folder.
-3. Put `create_wear-1.21.1-1.0.0.jar` next to it.
+3. Put `create_wear-1.21.1-1.0.1.jar` next to it.
 
 Create is the only dependency. On a server, install the mod on the server **and** on every client: the server simulates wear, the client draws worn models, particles and the goggle overlay.
 
